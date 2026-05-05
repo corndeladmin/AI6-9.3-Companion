@@ -1,0 +1,1989 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Corndel AI6 — Module 9.3 — Intro to Reinforcement Learning</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #06060e; }
+</style>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ============================================================
+// SHARED CONSTANTS (Screens 2, 3 & 4)
+// ============================================================
+const GW = 480, GH = 560, PW = 80, PH = 12, BR = 6;
+const ROWS = 6, COLS = 8, BW = GW / COLS - 4, BH = 18, BPAD = 4, BTOP = 60;
+const ROW_COL = ["#ff3b5c","#ff6b35","#ffc233","#3bdd7e","#3bb8dd","#a47bff"];
+const TOTAL_BRICKS = ROWS * COLS;
+
+// ============================================================
+// SCREEN 1 — The Game as a State Machine
+// ============================================================
+const GAME_W = 480;
+const GAME_H = 560;
+const PADDLE_W = 80;
+const PADDLE_H = 12;
+const BALL_R = 6;
+const BRICK_ROWS = 6;
+const BRICK_COLS = 8;
+const BRICK_W = GAME_W / BRICK_COLS - 4;
+const BRICK_H = 18;
+const BRICK_PAD = 4;
+const BRICK_TOP = 60;
+
+const ROW_COLORS = ["#ff3b5c", "#ff6b35", "#ffc233", "#3bdd7e", "#3bb8dd", "#a47bff"];
+
+function initBricks() {
+  const bricks = [];
+  for (let r = 0; r < BRICK_ROWS; r++) {
+    for (let c = 0; c < BRICK_COLS; c++) {
+      bricks.push({
+        x: c * (BRICK_W + BRICK_PAD) + BRICK_PAD / 2 + 2,
+        y: BRICK_TOP + r * (BRICK_H + BRICK_PAD),
+        w: BRICK_W,
+        h: BRICK_H,
+        alive: true,
+        row: r,
+        points: (BRICK_ROWS - r) * 10,
+      });
+    }
+  }
+  return bricks;
+}
+
+function initState() {
+  return {
+    ballX: GAME_W / 2,
+    ballY: GAME_H - 60,
+    ballVX: 3.5 * (Math.random() > 0.5 ? 1 : -1),
+    ballVY: -3.5,
+    paddleX: GAME_W / 2 - PADDLE_W / 2,
+    score: 0,
+    lives: 3,
+    bricks: initBricks(),
+    running: false,
+    gameOver: false,
+    won: false,
+    launched: false,
+    consecutiveHits: 0,
+    totalBricks: BRICK_ROWS * BRICK_COLS,
+    frameCount: 0,
+    stateLog: [],
+  };
+}
+
+const FMT = (v) => (typeof v === "number" ? v.toFixed(1) : v);
+
+function Screen1() {
+  const canvasRef = useRef(null);
+  const stateRef = useRef(initState());
+  const keysRef = useRef({ left: false, right: false });
+  const animRef = useRef(null);
+  const [display, setDisplay] = useState({});
+  const [started, setStarted] = useState(false);
+  const [showIntro, setShowIntro] = useState(true);
+
+  const resetGame = useCallback(() => {
+    stateRef.current = initState();
+    stateRef.current.running = true;
+    stateRef.current.launched = false;
+    setStarted(true);
+    setShowIntro(false);
+  }, []);
+
+  // keyboard
+  useEffect(() => {
+    const down = (e) => {
+      if (e.key === "ArrowLeft" || e.key === "a") keysRef.current.left = true;
+      if (e.key === "ArrowRight" || e.key === "d") keysRef.current.right = true;
+      if (e.key === " ") {
+        e.preventDefault();
+        const s = stateRef.current;
+        if (!s.launched && s.running) {
+          s.launched = true;
+          s.ballVX = 3.5 * (Math.random() > 0.5 ? 1 : -1);
+          s.ballVY = -3.5;
+        }
+        if (s.gameOver || s.won) resetGame();
+        if (!started) {
+          resetGame();
+        }
+      }
+    };
+    const up = (e) => {
+      if (e.key === "ArrowLeft" || e.key === "a") keysRef.current.left = false;
+      if (e.key === "ArrowRight" || e.key === "d") keysRef.current.right = false;
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, [started, resetGame]);
+
+  // touch/mouse for paddle
+  const handlePointerMove = useCallback((e) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = GAME_W / rect.width;
+    const x = (e.clientX - rect.left) * scaleX - PADDLE_W / 2;
+    stateRef.current.paddleX = Math.max(0, Math.min(GAME_W - PADDLE_W, x));
+  }, []);
+
+  const handleTap = useCallback(() => {
+    const s = stateRef.current;
+    if (!started) {
+      resetGame();
+      return;
+    }
+    if (s.gameOver || s.won) {
+      resetGame();
+      return;
+    }
+    if (!s.launched && s.running) {
+      s.launched = true;
+      s.ballVX = 3.5 * (Math.random() > 0.5 ? 1 : -1);
+      s.ballVY = -3.5;
+    }
+  }, [started, resetGame]);
+
+  // game loop
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext("2d");
+
+    function update() {
+      const s = stateRef.current;
+      if (!s.running) return;
+
+      const speed = 5.5;
+      if (keysRef.current.left) s.paddleX = Math.max(0, s.paddleX - speed);
+      if (keysRef.current.right) s.paddleX = Math.min(GAME_W - PADDLE_W, s.paddleX + speed);
+
+      if (!s.launched) {
+        s.ballX = s.paddleX + PADDLE_W / 2;
+        s.ballY = GAME_H - 50;
+        return;
+      }
+
+      s.frameCount++;
+      s.ballX += s.ballVX;
+      s.ballY += s.ballVY;
+
+      // wall collisions
+      if (s.ballX - BALL_R <= 0) { s.ballX = BALL_R; s.ballVX = Math.abs(s.ballVX); }
+      if (s.ballX + BALL_R >= GAME_W) { s.ballX = GAME_W - BALL_R; s.ballVX = -Math.abs(s.ballVX); }
+      if (s.ballY - BALL_R <= 0) { s.ballY = BALL_R; s.ballVY = Math.abs(s.ballVY); }
+
+      // paddle collision
+      if (
+        s.ballY + BALL_R >= GAME_H - 40 &&
+        s.ballY + BALL_R <= GAME_H - 28 &&
+        s.ballX >= s.paddleX &&
+        s.ballX <= s.paddleX + PADDLE_W &&
+        s.ballVY > 0
+      ) {
+        s.ballVY = -Math.abs(s.ballVY);
+        const hitPos = (s.ballX - s.paddleX) / PADDLE_W - 0.5;
+        s.ballVX = hitPos * 7;
+        const spd = Math.sqrt(s.ballVX ** 2 + s.ballVY ** 2);
+        const targetSpd = Math.min(5.5, 3.5 + s.score * 0.003);
+        s.ballVX = (s.ballVX / spd) * targetSpd;
+        s.ballVY = (s.ballVY / spd) * targetSpd;
+        s.consecutiveHits = 0;
+      }
+
+      // ball lost
+      if (s.ballY > GAME_H + 10) {
+        s.lives--;
+        s.consecutiveHits = 0;
+        if (s.lives <= 0) {
+          s.gameOver = true;
+          s.running = false;
+        } else {
+          s.launched = false;
+          s.ballX = s.paddleX + PADDLE_W / 2;
+          s.ballY = GAME_H - 50;
+        }
+      }
+
+      // brick collisions
+      for (const b of s.bricks) {
+        if (!b.alive) continue;
+        if (
+          s.ballX + BALL_R > b.x &&
+          s.ballX - BALL_R < b.x + b.w &&
+          s.ballY + BALL_R > b.y &&
+          s.ballY - BALL_R < b.y + b.h
+        ) {
+          b.alive = false;
+          s.score += b.points;
+          s.consecutiveHits++;
+
+          const overlapLeft = s.ballX + BALL_R - b.x;
+          const overlapRight = b.x + b.w - (s.ballX - BALL_R);
+          const overlapTop = s.ballY + BALL_R - b.y;
+          const overlapBottom = b.y + b.h - (s.ballY - BALL_R);
+          const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+          if (minOverlap === overlapTop || minOverlap === overlapBottom) s.ballVY = -s.ballVY;
+          else s.ballVX = -s.ballVX;
+          break;
+        }
+      }
+
+      const remaining = s.bricks.filter((b) => b.alive).length;
+      if (remaining === 0) {
+        s.won = true;
+        s.running = false;
+      }
+    }
+
+    function draw() {
+      const s = stateRef.current;
+      ctx.fillStyle = "#0a0a12";
+      ctx.fillRect(0, 0, GAME_W, GAME_H);
+
+      // subtle grid
+      ctx.strokeStyle = "rgba(255,255,255,0.03)";
+      ctx.lineWidth = 1;
+      for (let x = 0; x < GAME_W; x += 30) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, GAME_H); ctx.stroke();
+      }
+      for (let y = 0; y < GAME_H; y += 30) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(GAME_W, y); ctx.stroke();
+      }
+
+      // bricks
+      for (const b of s.bricks) {
+        if (!b.alive) continue;
+        const col = ROW_COLORS[b.row];
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        const r = 3;
+        ctx.roundRect(b.x, b.y, b.w, b.h, r);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.2)";
+        ctx.fillRect(b.x + 2, b.y + 2, b.w - 4, 3);
+      }
+
+      // paddle
+      const grd = ctx.createLinearGradient(s.paddleX, 0, s.paddleX + PADDLE_W, 0);
+      grd.addColorStop(0, "#4ae3e8");
+      grd.addColorStop(1, "#2196f3");
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.roundRect(s.paddleX, GAME_H - 40, PADDLE_W, PADDLE_H, 4);
+      ctx.fill();
+      ctx.shadowColor = "#4ae3e8";
+      ctx.shadowBlur = 12;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // ball
+      ctx.beginPath();
+      ctx.arc(s.ballX, s.ballY, BALL_R, 0, Math.PI * 2);
+      ctx.fillStyle = "#fff";
+      ctx.shadowColor = "#fff";
+      ctx.shadowBlur = 10;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // ball trail
+      if (s.launched) {
+        ctx.beginPath();
+        ctx.arc(s.ballX - s.ballVX * 1.5, s.ballY - s.ballVY * 1.5, BALL_R * 0.6, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(255,255,255,0.2)";
+        ctx.fill();
+      }
+
+      // game over / won overlay
+      if (s.gameOver || s.won) {
+        ctx.fillStyle = "rgba(0,0,0,0.6)";
+        ctx.fillRect(0, 0, GAME_W, GAME_H);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 28px 'JetBrains Mono', monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(s.won ? "ALL BRICKS CLEARED" : "GAME OVER", GAME_W / 2, GAME_H / 2 - 20);
+        ctx.font = "16px 'JetBrains Mono', monospace";
+        ctx.fillStyle = "rgba(255,255,255,0.6)";
+        ctx.fillText(`Final score: ${s.score}`, GAME_W / 2, GAME_H / 2 + 16);
+        ctx.fillText("Press SPACE or tap to restart", GAME_W / 2, GAME_H / 2 + 48);
+        ctx.textAlign = "left";
+      }
+
+      if (!s.launched && s.running && !s.gameOver && !s.won) {
+        ctx.fillStyle = "rgba(255,255,255,0.5)";
+        ctx.font = "14px 'JetBrains Mono', monospace";
+        ctx.textAlign = "center";
+        ctx.fillText("Press SPACE or tap to launch", GAME_W / 2, GAME_H / 2 + 40);
+        ctx.textAlign = "left";
+      }
+
+      // lives
+      for (let i = 0; i < s.lives; i++) {
+        ctx.beginPath();
+        ctx.arc(20 + i * 20, GAME_H - 12, 5, 0, Math.PI * 2);
+        ctx.fillStyle = "#4ae3e8";
+        ctx.fill();
+      }
+    }
+
+    function loop() {
+      update();
+      draw();
+
+      const s = stateRef.current;
+      const remaining = s.bricks.filter((b) => b.alive).length;
+      const speed = Math.sqrt(s.ballVX ** 2 + s.ballVY ** 2);
+      setDisplay({
+        ball_x: s.ballX,
+        ball_y: s.ballY,
+        ball_vx: s.ballVX,
+        ball_vy: s.ballVY,
+        speed,
+        paddle_x: s.paddleX,
+        paddle_center: s.paddleX + PADDLE_W / 2,
+        score: s.score,
+        lives: s.lives,
+        bricks_remaining: remaining,
+        bricks_total: s.totalBricks,
+        consecutive_hits: s.consecutiveHits,
+        frame: s.frameCount,
+        ball_angle: Math.atan2(s.ballVY, s.ballVX) * (180 / Math.PI),
+        gameOver: s.gameOver,
+        won: s.won,
+        running: s.running,
+        launched: s.launched,
+      });
+
+      animRef.current = requestAnimationFrame(loop);
+    }
+
+    animRef.current = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(animRef.current);
+  }, []);
+
+  const bricksDestroyed = display.bricks_total - (display.bricks_remaining ?? 0);
+  const pctCleared = display.bricks_total ? ((bricksDestroyed / display.bricks_total) * 100).toFixed(0) : 0;
+
+  const stateVars = [
+    { label: "ball_x", value: FMT(display.ball_x), desc: "Ball horizontal position", highlight: true },
+    { label: "ball_y", value: FMT(display.ball_y), desc: "Ball vertical position", highlight: true },
+    { label: "ball_vx", value: FMT(display.ball_vx), desc: "Ball horizontal velocity" },
+    { label: "ball_vy", value: FMT(display.ball_vy), desc: "Ball vertical velocity" },
+    { label: "speed", value: FMT(display.speed), desc: "Ball speed (magnitude)" },
+    { label: "angle", value: FMT(display.ball_angle) + "°", desc: "Ball trajectory angle" },
+    { label: "paddle_x", value: FMT(display.paddle_x), desc: "Paddle left edge position", highlight: true },
+    { label: "paddle_center", value: FMT(display.paddle_center), desc: "Paddle centre" },
+    { label: "bricks_left", value: display.bricks_remaining, desc: `${pctCleared}% cleared`, highlight: true },
+    { label: "score", value: display.score, desc: "Current score" },
+    { label: "lives", value: display.lives, desc: "Remaining lives" },
+    { label: "combo", value: display.consecutive_hits, desc: "Consecutive brick hits" },
+    { label: "frame", value: display.frame, desc: "Timestep (t)" },
+  ];
+
+  return (
+    <div style={{
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      minHeight: "100vh",
+      background: "#06060e",
+      fontFamily: "'JetBrains Mono', 'Fira Code', 'Courier New', monospace",
+      color: "#e0e0e0",
+      padding: "12px",
+    }}>
+      <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet" />
+
+      {/* Header */}
+      <div style={{ textAlign: "center", marginBottom: 10 }}>
+        <div style={{ fontSize: 11, letterSpacing: 2, color: "#4ae3e8", marginBottom: 2 }}>Corndel AI6 (ML Engineer) — Module 9.3</div>
+        <h1 style={{
+          fontSize: 20, fontWeight: 700, margin: 0, color: "#fff",
+          textShadow: "0 0 20px rgba(74,227,232,0.3)"
+        }}>
+          The Game as a State Machine
+        </h1>
+        <p style={{ fontSize: 11, color: "#888", margin: "4px 0 0 0", maxWidth: 600 }}>
+          Play the game. Watch the numbers. Every frame, these values are the only information
+          an agent would have to decide what to do next.
+        </p>
+      </div>
+
+      {/* Main layout */}
+      <div style={{
+        display: "flex",
+        gap: 16,
+        alignItems: "flex-start",
+        flexWrap: "wrap",
+        justifyContent: "center",
+      }}>
+        {/* Game canvas */}
+        <div style={{ position: "relative" }}>
+          <canvas
+            ref={canvasRef}
+            width={GAME_W}
+            height={GAME_H}
+            style={{
+              width: Math.min(GAME_W, 360),
+              height: Math.min(GAME_H, 360 * (GAME_H / GAME_W)),
+              borderRadius: 8,
+              border: "1px solid rgba(74,227,232,0.2)",
+              cursor: "none",
+              touchAction: "none",
+            }}
+            onPointerMove={handlePointerMove}
+            onClick={handleTap}
+          />
+          {showIntro && !started && (
+            <div
+              onClick={() => resetGame()}
+              style={{
+                position: "absolute", top: 0, left: 0,
+                width: Math.min(GAME_W, 360),
+                height: Math.min(GAME_H, 360 * (GAME_H / GAME_W)),
+                background: "rgba(0,0,0,0.75)",
+                borderRadius: 8,
+                display: "flex", flexDirection: "column",
+                alignItems: "center", justifyContent: "center",
+                cursor: "pointer",
+              }}
+            >
+              <div style={{ fontSize: 36, marginBottom: 8 }}>🕹️</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "#4ae3e8", marginBottom: 8 }}>
+                PLAY ARKANOID
+              </div>
+              <div style={{ fontSize: 11, color: "#888", textAlign: "center", lineHeight: 1.5, padding: "0 30px" }}>
+                Use arrow keys, mouse, or touch to move the paddle.
+                <br />Press SPACE or tap to launch the ball.
+              </div>
+              <div style={{
+                marginTop: 16, padding: "8px 24px", background: "#4ae3e8",
+                color: "#000", borderRadius: 4, fontWeight: 700, fontSize: 13,
+              }}>
+                START
+              </div>
+            </div>
+          )}
+
+          {/* Observe prompt — below game canvas */}
+          <div style={{
+            marginTop: 12,
+            padding: "12px 14px",
+            background: "rgba(74,227,232,0.06)",
+            border: "1px solid rgba(74,227,232,0.15)",
+            borderRadius: 6,
+            fontSize: 12,
+            lineHeight: 1.6,
+            color: "#ccc",
+            width: Math.min(GAME_W, 360),
+          }}>
+            <div style={{ fontSize: 10, color: "#4ae3e8", letterSpacing: 2, marginBottom: 4 }}>OBSERVE</div>
+            As you play, notice which numbers change when you move the paddle, and which change
+            on their own. Which of these values would you <em style={{ color: "#fff", fontStyle: "normal", fontWeight: 500 }}>need</em> to decide where to move next?
+          </div>
+
+          {/* Key insight */}
+          <div style={{
+            marginTop: 10,
+            width: Math.min(GAME_W, 360),
+            textAlign: "center",
+            fontSize: 12,
+            color: "#bbb",
+            lineHeight: 1.65,
+          }}>
+            Every frame, the game updates these state variables. An RL agent sees <em style={{ color: "#e8e8e8", fontStyle: "normal", fontWeight: 600 }}>only</em> these
+            numbers. It never "sees" the screen. The question is: which subset of this state is
+            enough to play well?
+          </div>
+        </div>
+
+        {/* State panel */}
+        <div style={{
+          width: 240,
+          background: "rgba(255,255,255,0.03)",
+          border: "1px solid rgba(74,227,232,0.15)",
+          borderRadius: 8,
+          padding: 12,
+          fontSize: 12,
+        }}>
+          <div style={{
+            display: "flex", alignItems: "center", gap: 6,
+            marginBottom: 10, paddingBottom: 8,
+            borderBottom: "1px solid rgba(255,255,255,0.08)",
+          }}>
+            <div style={{
+              width: 7, height: 7, borderRadius: "50%",
+              background: display.running && display.launched ? "#3bdd7e" : display.running ? "#ffc233" : "#ff3b5c",
+              boxShadow: `0 0 6px ${display.running && display.launched ? "#3bdd7e" : display.running ? "#ffc233" : "#ff3b5c"}`,
+            }} />
+            <span style={{ fontSize: 10, letterSpacing: 3, color: "#888" }}>
+              {display.running && display.launched ? "LIVE STATE" : display.running ? "WAITING" : "STOPPED"}
+            </span>
+          </div>
+
+          {stateVars.map((v) => (
+            <div key={v.label} style={{
+              display: "flex", justifyContent: "space-between", alignItems: "baseline",
+              padding: "4px 0",
+              borderBottom: "1px solid rgba(255,255,255,0.04)",
+            }}>
+              <div>
+                <span style={{
+                  color: v.highlight ? "#4ae3e8" : "#aaa",
+                  fontWeight: v.highlight ? 500 : 300,
+                  fontSize: 11,
+                }}>
+                  {v.label}
+                </span>
+                {v.desc && (
+                  <div style={{ fontSize: 9, color: "#555", marginTop: 1 }}>{v.desc}</div>
+                )}
+              </div>
+              <span style={{
+                fontWeight: 700,
+                color: "#fff",
+                fontSize: 13,
+                fontVariantNumeric: "tabular-nums",
+                minWidth: 50,
+                textAlign: "right",
+              }}>
+                {v.value ?? "—"}
+              </span>
+            </div>
+          ))}
+
+          {/* Progress bar */}
+          <div style={{ marginTop: 12 }}>
+            <div style={{ fontSize: 9, color: "#666", marginBottom: 4, letterSpacing: 2 }}>BRICKS CLEARED</div>
+            <div style={{
+              height: 6, background: "rgba(255,255,255,0.08)", borderRadius: 3, overflow: "hidden",
+            }}>
+              <div style={{
+                height: "100%",
+                width: `${pctCleared}%`,
+                background: "linear-gradient(90deg, #4ae3e8, #3bdd7e)",
+                borderRadius: 3,
+                transition: "width 0.15s ease",
+              }} />
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+// ============================================================
+// SCREEN 2 — The Random Agent
+// ============================================================
+
+function s2_makeBricks() {
+  const b = [];
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      b.push({ x: c*(BW+BPAD)+BPAD/2+2, y: BTOP+r*(BH+BPAD), w: BW, h: BH, alive: true, row: r, pts: (ROWS-r)*10 });
+  return b;
+}
+
+function s2_freshGame() {
+  return {
+    bx: GW/2, by: GH-60, vx: 3.5*(Math.random()>.5?1:-1), vy: -3.5,
+    px: GW/2-PW/2, score: 0, lives: 3, bricks: s2_makeBricks(),
+    alive: true, launched: true, frame: 0,
+  };
+}
+
+const ACTIONS = ["LEFT","STAY","RIGHT"];
+
+function Screen2() {
+  const canvasRef = useRef(null);
+  const gameRef = useRef(s2_freshGame());
+  const statsRef = useRef({ episodes: 0, totalScore: 0, bestScore: 0, scores: [] });
+  const animRef = useRef(null);
+  const speedRef = useRef(1);
+  const pausedRef = useRef(false);
+  const actionRef = useRef("STAY");
+
+  const [display, setDisplay] = useState({ action: "STAY", score: 0, lives: 3, bricksLeft: ROWS*COLS, frame: 0 });
+  const [stats, setStats] = useState({ episodes: 0, avgScore: 0, bestScore: 0 });
+  const [speed, setSpeed] = useState(1);
+  const [paused, setPaused] = useState(false);
+  const [selected, setSelected] = useState(null);
+  const [checked, setChecked] = useState(false);
+
+  const togglePause = useCallback(() => {
+    pausedRef.current = !pausedRef.current;
+    setPaused(p => !p);
+  }, []);
+
+  const changeSpeed = useCallback((s) => {
+    speedRef.current = s;
+    setSpeed(s);
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext("2d");
+
+    function step(g) {
+      if (!g.alive) return;
+      g.frame++;
+
+      // random agent chooses action
+      const roll = Math.random();
+      let action, move;
+      if (roll < 0.38) { action = "LEFT"; move = -5.5; }
+      else if (roll < 0.62) { action = "STAY"; move = 0; }
+      else { action = "RIGHT"; move = 5.5; }
+      actionRef.current = action;
+
+      g.px = Math.max(0, Math.min(GW - PW, g.px + move));
+      g.bx += g.vx; g.by += g.vy;
+
+      if (g.bx - BR <= 0) { g.bx = BR; g.vx = Math.abs(g.vx); }
+      if (g.bx + BR >= GW) { g.bx = GW - BR; g.vx = -Math.abs(g.vx); }
+      if (g.by - BR <= 0) { g.by = BR; g.vy = Math.abs(g.vy); }
+
+      if (g.by + BR >= GH - 40 && g.by + BR <= GH - 28 && g.bx >= g.px && g.bx <= g.px + PW && g.vy > 0) {
+        g.vy = -Math.abs(g.vy);
+        const hit = (g.bx - g.px) / PW - 0.5;
+        g.vx = hit * 7;
+        const spd = Math.sqrt(g.vx**2 + g.vy**2);
+        const ts = Math.min(5.5, 3.5 + g.score * 0.003);
+        g.vx = (g.vx/spd)*ts; g.vy = (g.vy/spd)*ts;
+      }
+
+      if (g.by > GH + 10) {
+        g.lives--;
+        if (g.lives <= 0) { g.alive = false; return; }
+        g.launched = true;
+        g.bx = g.px + PW/2; g.by = GH - 60;
+        g.vx = 3.5*(Math.random()>.5?1:-1); g.vy = -3.5;
+      }
+
+      for (const b of g.bricks) {
+        if (!b.alive) continue;
+        if (g.bx+BR > b.x && g.bx-BR < b.x+b.w && g.by+BR > b.y && g.by-BR < b.y+b.h) {
+          b.alive = false; g.score += b.pts;
+          const ol=g.bx+BR-b.x, or2=b.x+b.w-(g.bx-BR), ot=g.by+BR-b.y, ob=b.y+b.h-(g.by-BR);
+          const m = Math.min(ol,or2,ot,ob);
+          if (m===ot||m===ob) g.vy=-g.vy; else g.vx=-g.vx;
+          break;
+        }
+      }
+      if (g.bricks.every(b => !b.alive)) g.alive = false;
+    }
+
+    function draw(g) {
+      ctx.fillStyle = "#0a0a12"; ctx.fillRect(0, 0, GW, GH);
+      ctx.strokeStyle = "rgba(255,255,255,0.03)"; ctx.lineWidth = 1;
+      for (let x = 0; x < GW; x += 30) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,GH); ctx.stroke(); }
+      for (let y = 0; y < GH; y += 30) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(GW,y); ctx.stroke(); }
+
+      for (const b of g.bricks) {
+        if (!b.alive) continue;
+        ctx.fillStyle = ROW_COL[b.row];
+        ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, b.h, 3); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.2)"; ctx.fillRect(b.x+2, b.y+2, b.w-4, 3);
+      }
+
+      const grd = ctx.createLinearGradient(g.px, 0, g.px+PW, 0);
+      grd.addColorStop(0, "#4ae3e8"); grd.addColorStop(1, "#2196f3");
+      ctx.fillStyle = grd;
+      ctx.beginPath(); ctx.roundRect(g.px, GH-40, PW, PH, 4); ctx.fill();
+      ctx.shadowColor = "#4ae3e8"; ctx.shadowBlur = 12; ctx.fill(); ctx.shadowBlur = 0;
+
+      ctx.beginPath(); ctx.arc(g.bx, g.by, BR, 0, Math.PI*2);
+      ctx.fillStyle = "#fff"; ctx.shadowColor = "#fff"; ctx.shadowBlur = 10; ctx.fill(); ctx.shadowBlur = 0;
+
+      // action indicator
+      ctx.fillStyle = "rgba(255,255,255,0.4)";
+      ctx.font = "bold 11px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      const act = actionRef.current;
+      if (act === "LEFT") ctx.fillText("◀", g.px + PW/2 - 18, GH - 48);
+      else if (act === "RIGHT") ctx.fillText("▶", g.px + PW/2 + 18, GH - 48);
+      else ctx.fillText("·", g.px + PW/2, GH - 49);
+      ctx.textAlign = "left";
+
+      for (let i = 0; i < g.lives; i++) {
+        ctx.beginPath(); ctx.arc(20+i*20, GH-12, 5, 0, Math.PI*2);
+        ctx.fillStyle = "#4ae3e8"; ctx.fill();
+      }
+
+      // "AGENT" label
+      ctx.fillStyle = "rgba(255,100,100,0.6)";
+      ctx.font = "bold 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "right";
+      ctx.fillText("RANDOM AGENT", GW - 12, GH - 12);
+      ctx.textAlign = "left";
+    }
+
+    function loop() {
+      if (!pausedRef.current) {
+        const ticks = speedRef.current;
+        for (let i = 0; i < ticks; i++) {
+          const g = gameRef.current;
+          if (!g.alive) {
+            const st = statsRef.current;
+            st.episodes++;
+            st.totalScore += g.score;
+            st.bestScore = Math.max(st.bestScore, g.score);
+            st.scores.push(g.score);
+            if (st.scores.length > 50) st.scores.shift();
+            gameRef.current = s2_freshGame();
+            setStats({ episodes: st.episodes, avgScore: Math.round(st.totalScore / st.episodes), bestScore: st.bestScore });
+          }
+          step(gameRef.current);
+        }
+      }
+      const g = gameRef.current;
+      draw(g);
+      const remaining = g.bricks.filter(b => b.alive).length;
+      setDisplay({ action: actionRef.current, score: g.score, lives: g.lives, bricksLeft: remaining, frame: g.frame });
+      animRef.current = requestAnimationFrame(loop);
+    }
+
+    animRef.current = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(animRef.current);
+  }, []);
+
+  const actionColor = { LEFT: "#3bb8dd", STAY: "#888", RIGHT: "#a47bff" };
+
+  return (
+    <div style={{
+      display: "flex", flexDirection: "column", alignItems: "center",
+      minHeight: "100vh", background: "#06060e",
+      fontFamily: "'JetBrains Mono', 'Fira Code', 'Courier New', monospace",
+      color: "#e0e0e0", padding: "12px",
+    }}>
+      <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet" />
+
+      <div style={{ textAlign: "center", marginBottom: 10 }}>
+        <div style={{ fontSize: 11, letterSpacing: 2, color: "#ff6b35", marginBottom: 2 }}>Corndel AI6 (ML Engineer) — Module 9.3</div>
+        <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0, color: "#fff" }}>
+          The Random Agent
+        </h1>
+        <p style={{ fontSize: 11, color: "#888", margin: "4px 0 0 0" }}>
+          Same game. Same state. No strategy.
+        </p>
+      </div>
+
+      <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap", justifyContent: "center" }}>
+
+        {/* Left column: game + controls + prompt */}
+        <div>
+          <canvas ref={canvasRef} width={GW} height={GH} style={{
+            width: Math.min(GW, 360), height: Math.min(GH, 360*(GH/GW)),
+            borderRadius: 8, border: "1px solid rgba(255,107,53,0.25)",
+          }} />
+
+          {/* Controls */}
+          <div style={{
+            display: "flex", gap: 8, marginTop: 10, alignItems: "center",
+            width: Math.min(GW, 360),
+          }}>
+            <button onClick={togglePause} style={{
+              background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.15)",
+              borderRadius: 4, color: "#fff", padding: "5px 14px", cursor: "pointer",
+              fontFamily: "inherit", fontSize: 11, fontWeight: 500,
+            }}>
+              {paused ? "▶ Play" : "❚❚ Pause"}
+            </button>
+            <div style={{ display: "flex", gap: 4 }}>
+              {[1, 3, 10].map(s => (
+                <button key={s} onClick={() => changeSpeed(s)} style={{
+                  background: speed === s ? "rgba(255,107,53,0.25)" : "rgba(255,255,255,0.05)",
+                  border: `1px solid ${speed === s ? "rgba(255,107,53,0.5)" : "rgba(255,255,255,0.1)"}`,
+                  borderRadius: 4, color: speed === s ? "#ff6b35" : "#888",
+                  padding: "5px 10px", cursor: "pointer", fontFamily: "inherit", fontSize: 11,
+                }}>
+                  {s}x
+                </button>
+              ))}
+            </div>
+            <div style={{ marginLeft: "auto", fontSize: 10, color: "#555" }}>
+              {paused ? "PAUSED" : "RUNNING"}
+            </div>
+          </div>
+
+        </div>
+
+        {/* Right column: compact panel */}
+        <div style={{
+          width: 200, background: "rgba(255,255,255,0.03)",
+          border: "1px solid rgba(255,107,53,0.15)", borderRadius: 8,
+          padding: 12, fontSize: 12,
+        }}>
+          {/* Current action */}
+          <div style={{ marginBottom: 12, paddingBottom: 10, borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
+            <div style={{ fontSize: 9, color: "#666", letterSpacing: 2, marginBottom: 6 }}>AGENT ACTION</div>
+            <div style={{
+              display: "flex", gap: 6, justifyContent: "center",
+            }}>
+              {ACTIONS.map(a => (
+                <div key={a} style={{
+                  padding: "4px 10px", borderRadius: 4, fontSize: 11, fontWeight: 600,
+                  background: display.action === a ? `${actionColor[a]}22` : "transparent",
+                  color: display.action === a ? actionColor[a] : "#444",
+                  border: `1px solid ${display.action === a ? actionColor[a]+"55" : "rgba(255,255,255,0.06)"}`,
+                  transition: "all 0.08s",
+                }}>
+                  {a === "LEFT" ? "◀" : a === "RIGHT" ? "▶" : "·"}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* This episode */}
+          <div style={{ marginBottom: 12, paddingBottom: 10, borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
+            <div style={{ fontSize: 9, color: "#666", letterSpacing: 2, marginBottom: 6 }}>THIS EPISODE</div>
+            {[
+              { l: "score", v: display.score },
+              { l: "lives", v: display.lives },
+              { l: "bricks left", v: display.bricksLeft },
+            ].map(r => (
+              <div key={r.l} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0" }}>
+                <span style={{ color: "#888", fontSize: 11 }}>{r.l}</span>
+                <span style={{ color: "#fff", fontWeight: 600, fontSize: 12, fontVariantNumeric: "tabular-nums" }}>{r.v}</span>
+              </div>
+            ))}
+          </div>
+
+          {/* Across episodes */}
+          <div>
+            <div style={{ fontSize: 9, color: "#666", letterSpacing: 2, marginBottom: 6 }}>ACROSS EPISODES</div>
+            {[
+              { l: "episodes", v: stats.episodes },
+              { l: "avg score", v: stats.avgScore },
+              { l: "best score", v: stats.bestScore },
+            ].map(r => (
+              <div key={r.l} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0" }}>
+                <span style={{ color: "#888", fontSize: 11 }}>{r.l}</span>
+                <span style={{ color: "#fff", fontWeight: 600, fontSize: 12, fontVariantNumeric: "tabular-nums" }}>{r.v}</span>
+              </div>
+            ))}
+          </div>
+
+          {/* The point */}
+          <div style={{
+            marginTop: 14, padding: "10px",
+            background: "rgba(255,107,53,0.06)", borderRadius: 6,
+            fontSize: 10, lineHeight: 1.6, color: "#999",
+            borderTop: "1px solid rgba(255,255,255,0.06)",
+          }}>
+            The average score never improves. No matter how many episodes pass, the agent learns nothing. Each episode is independent.
+          </div>
+        </div>
+      </div>
+
+      {/* Observe prompt + MCQ — full width below both columns */}
+      <div style={{
+        marginTop: 14, padding: "14px 18px",
+        background: "rgba(255,107,53,0.06)", border: "1px solid rgba(255,107,53,0.15)",
+        borderRadius: 6, fontSize: 12, lineHeight: 1.6, color: "#ccc",
+        width: "100%", maxWidth: 580,
+      }}>
+        <div style={{ fontSize: 10, color: "#ff6b35", letterSpacing: 2, marginBottom: 4 }}>OBSERVE</div>
+        <div style={{ marginBottom: 10 }}>
+          This agent can see every state variable you could.
+          It chooses left, right, or stay at random each frame.
+          What is it <em style={{ color: "#fff", fontStyle: "normal", fontWeight: 500 }}>missing</em>?
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
+          {[
+            { id: "A", text: "It needs to see more state variables than the player had" },
+            { id: "B", text: "Its movement range is too limited (left, stay, or right)" },
+            { id: "C", text: "It has no goal — every action is equally likely regardless of where the ball is" },
+          ].map(opt => {
+            const isSelected = selected === opt.id;
+            const isCorrect = opt.id === "C";
+            const showRight = checked && isCorrect;
+            const showWrong = checked && isSelected && !isCorrect;
+            return (
+              <div
+                key={opt.id}
+                onClick={() => { if (!checked) setSelected(opt.id); }}
+                style={{
+                  display: "flex", gap: 8, alignItems: "flex-start",
+                  padding: "8px 10px", borderRadius: 5, cursor: checked ? "default" : "pointer",
+                  background: showRight ? "rgba(59,221,126,0.1)" : showWrong ? "rgba(255,59,92,0.1)" : isSelected ? "rgba(255,255,255,0.06)" : "transparent",
+                  border: `1px solid ${showRight ? "rgba(59,221,126,0.4)" : showWrong ? "rgba(255,59,92,0.4)" : isSelected ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.06)"}`,
+                  transition: "all 0.15s",
+                }}
+              >
+                <span style={{
+                  flexShrink: 0, width: 20, height: 20, borderRadius: "50%",
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  fontSize: 10, fontWeight: 700,
+                  background: showRight ? "rgba(59,221,126,0.25)" : showWrong ? "rgba(255,59,92,0.25)" : isSelected ? "rgba(255,107,53,0.25)" : "rgba(255,255,255,0.06)",
+                  color: showRight ? "#3bdd7e" : showWrong ? "#ff3b5c" : isSelected ? "#ff6b35" : "#666",
+                }}>
+                  {showRight ? "✓" : showWrong ? "✗" : opt.id}
+                </span>
+                <span style={{
+                  fontSize: 11, lineHeight: 1.5, paddingTop: 2,
+                  color: showRight ? "#3bdd7e" : showWrong ? "#ff3b5c" : isSelected ? "#ddd" : "#999",
+                }}>
+                  {opt.text}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {!checked && (
+          <button
+            onClick={() => { if (selected) setChecked(true); }}
+            disabled={!selected}
+            style={{
+              width: "100%", padding: "7px 0", borderRadius: 4,
+              background: selected ? "#ff6b35" : "rgba(255,255,255,0.06)",
+              color: selected ? "#000" : "#555",
+              border: "none", cursor: selected ? "pointer" : "default",
+              fontFamily: "inherit", fontSize: 11, fontWeight: 600,
+              transition: "all 0.15s",
+            }}
+          >
+            Check my answer
+          </button>
+        )}
+
+        {checked && (
+          <div style={{
+            marginTop: 8, padding: "10px 12px",
+            background: selected === "C" ? "rgba(59,221,126,0.06)" : "rgba(255,59,92,0.06)",
+            border: `1px solid ${selected === "C" ? "rgba(59,221,126,0.2)" : "rgba(255,59,92,0.2)"}`,
+            borderRadius: 5, fontSize: 11, lineHeight: 1.65, color: "#ccc",
+          }}>
+            {selected === "C" ? (
+              <>
+                <div style={{ color: "#3bdd7e", fontWeight: 600, marginBottom: 4 }}>Correct.</div>
+                The agent has the same state information you had and the same three actions available to you. Neither of those is the problem. What it lacks is a <span style={{ color: "#fff" }}>goal</span>. When you played, you were implicitly maximising your score: you moved the paddle toward the ball because you wanted to keep it in play and break bricks. The random agent has no such objective. It never asks "did that action help or hurt?" In RL terms, what is missing is a <span style={{ color: "#fff" }}>reward signal</span> and a <span style={{ color: "#fff" }}>policy</span> that uses it. A reward signal tells the agent which outcomes are good and which are bad. A policy is a rule for choosing actions based on the current state. Without both, the agent cannot learn from experience, which is why its average score stays flat no matter how many episodes it plays.
+              </>
+            ) : selected === "A" ? (
+              <>
+                <div style={{ color: "#ff3b5c", fontWeight: 600, marginBottom: 4 }}>Not quite.</div>
+                When you played Screen 1, you had exactly these same state variables, and you played far better than this agent. The information is sufficient. What the agent lacks is not more data about the game, but a reason to prefer one action over another. It needs a <span style={{ color: "#fff" }}>reward signal</span> (a measure of what is good and bad) and a <span style={{ color: "#fff" }}>policy</span> (a rule for choosing actions based on state) that it can improve over time.
+              </>
+            ) : (
+              <>
+                <div style={{ color: "#ff3b5c", fontWeight: 600, marginBottom: 4 }}>Not quite.</div>
+                Left, stay, and right are the same actions you had when you played in Screen 1, and you managed to hit the ball consistently. The action space is not the bottleneck. The problem is that the agent picks from those actions <span style={{ color: "#fff" }}>uniformly at random</span>, ignoring the state entirely. It needs a <span style={{ color: "#fff" }}>reward signal</span> to tell it which outcomes matter and a <span style={{ color: "#fff" }}>policy</span> that maps states to good actions. Without those, three actions or three hundred would make no difference.
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+// ============================================================
+// SCREEN 3 — The Reward Signal
+// ============================================================
+
+function s3_makeBricks() {
+  const b = [];
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      b.push({ x: c*(BW+BPAD)+BPAD/2+2, y: BTOP+r*(BH+BPAD), w: BW, h: BH, alive: true, row: r, col: c, pts: (ROWS-r)*10 });
+  return b;
+}
+
+function s3_freshGame() {
+  return {
+    bx: GW/2, by: GH-60, vx: 3.5*(Math.random()>.5?1:-1), vy: -3.5,
+    px: GW/2-PW/2, score: 0, lives: 3, bricks: s3_makeBricks(),
+    alive: true, frame: 0,
+  };
+}
+
+const PROFILES = [
+  {
+    id: "survivor",
+    label: "Ball lost: −50",
+    color: "#3bb8dd",
+    reward: "Penalised for losing the ball",
+    watchFor: "Watch the score.",
+    desc: "The agent is penalised each time the ball is lost, but gets nothing for hitting bricks.",
+  },
+  {
+    id: "aggressive",
+    label: "Brick hit: +10",
+    color: "#ffc233",
+    reward: "Rewarded for breaking bricks",
+    watchFor: "Watch the lives.",
+    desc: "The agent is rewarded for each brick it breaks, but pays no penalty for losing the ball.",
+  },
+  {
+    id: "balanced",
+    label: "Both combined",
+    color: "#3bdd7e",
+    reward: "+10 per brick, −50 per ball lost",
+    watchFor: "Watch how both numbers move.",
+    desc: "The agent is rewarded for bricks and penalised for losses.",
+  },
+];
+
+function s3_agentAction(g, profileId) {
+  const padCenter = g.px + PW / 2;
+  const ballDiff = g.bx - padCenter;
+
+  if (profileId === "survivor") {
+    return Math.max(-5.5, Math.min(5.5, ballDiff * 0.85));
+  }
+
+  if (profileId === "aggressive") {
+    let targetX = g.bx;
+    const colCounts = new Array(COLS).fill(0);
+    for (const b of g.bricks) if (b.alive) colCounts[b.col]++;
+    let bestCol = -1, bestCount = 0;
+    for (let c = 0; c < COLS; c++) {
+      if (colCounts[c] > bestCount) { bestCount = colCounts[c]; bestCol = c; }
+    }
+    if (bestCol >= 0) {
+      targetX = bestCol * (BW + BPAD) + BPAD / 2 + 2 + BW / 2;
+    }
+    const brickBias = (targetX - padCenter) * 0.35;
+    const ballTrack = ballDiff * 0.3;
+    return Math.max(-5.5, Math.min(5.5, ballTrack + brickBias));
+  }
+
+  let brickBias = 0;
+  if (g.vy < 0) {
+    const colCounts = new Array(COLS).fill(0);
+    for (const b of g.bricks) if (b.alive) colCounts[b.col]++;
+    let bestCol = 0, bestCount = 0;
+    for (let c = 0; c < COLS; c++) {
+      if (colCounts[c] > bestCount) { bestCount = colCounts[c]; bestCol = c; }
+    }
+    const brickTarget = bestCol * (BW + BPAD) + BPAD / 2 + 2 + BW / 2;
+    brickBias = (brickTarget - padCenter) * 0.15;
+  }
+  return Math.max(-5.5, Math.min(5.5, ballDiff * 0.7 + brickBias));
+}
+
+function Screen3() {
+  const canvasRef = useRef(null);
+  const gameRef = useRef(s3_freshGame());
+  const animRef = useRef(null);
+  const profileRef = useRef("survivor");
+  const speedRef = useRef(3);
+  const pausedRef = useRef(false);
+
+  const [profile, setProfile] = useState("survivor");
+  const [paused, setPaused] = useState(false);
+  const [speed, setSpeed] = useState(3);
+  const [ep, setEp] = useState({ score: 0, lives: 3, frame: 0, episodes: 0, avgScore: 0, bestScore: 0 });
+
+  const statsRef = useRef({ episodes: 0, totalScore: 0, bestScore: 0 });
+
+  const switchProfile = useCallback((id) => {
+    profileRef.current = id;
+    setProfile(id);
+    gameRef.current = s3_freshGame();
+    statsRef.current = { episodes: 0, totalScore: 0, bestScore: 0 };
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext("2d");
+
+    function step(g) {
+      if (!g.alive) return;
+      g.frame++;
+      const move = s3_agentAction(g, profileRef.current);
+      g.px = Math.max(0, Math.min(GW - PW, g.px + move));
+      g.bx += g.vx; g.by += g.vy;
+
+      if (g.bx - BR <= 0) { g.bx = BR; g.vx = Math.abs(g.vx); }
+      if (g.bx + BR >= GW) { g.bx = GW - BR; g.vx = -Math.abs(g.vx); }
+      if (g.by - BR <= 0) { g.by = BR; g.vy = Math.abs(g.vy); }
+
+      if (g.by + BR >= GH - 40 && g.by + BR <= GH - 28 && g.bx >= g.px && g.bx <= g.px + PW && g.vy > 0) {
+        g.vy = -Math.abs(g.vy);
+        const hit = (g.bx - g.px) / PW - 0.5;
+        g.vx = hit * 7;
+        const spd = Math.sqrt(g.vx**2 + g.vy**2);
+        const ts = Math.min(5.5, 3.5 + g.score * 0.003);
+        g.vx = (g.vx/spd)*ts; g.vy = (g.vy/spd)*ts;
+      }
+
+      if (g.by > GH + 10) {
+        g.lives--;
+        if (g.lives <= 0) { g.alive = false; return; }
+        g.bx = g.px + PW/2; g.by = GH - 60;
+        g.vx = 3.5*(Math.random()>.5?1:-1); g.vy = -3.5;
+      }
+
+      for (const b of g.bricks) {
+        if (!b.alive) continue;
+        if (g.bx+BR > b.x && g.bx-BR < b.x+b.w && g.by+BR > b.y && g.by-BR < b.y+b.h) {
+          b.alive = false; g.score += b.pts;
+          const ol=g.bx+BR-b.x, or2=b.x+b.w-(g.bx-BR), ot=g.by+BR-b.y, ob=b.y+b.h-(g.by-BR);
+          const m = Math.min(ol,or2,ot,ob);
+          if (m===ot||m===ob) g.vy=-g.vy; else g.vx=-g.vx;
+          break;
+        }
+      }
+      if (g.bricks.every(b => !b.alive)) g.alive = false;
+    }
+
+    function draw(g) {
+      ctx.fillStyle = "#0a0a12"; ctx.fillRect(0, 0, GW, GH);
+      ctx.strokeStyle = "rgba(255,255,255,0.03)"; ctx.lineWidth = 1;
+      for (let x = 0; x < GW; x += 30) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,GH); ctx.stroke(); }
+      for (let y = 0; y < GH; y += 30) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(GW,y); ctx.stroke(); }
+
+      for (const b of g.bricks) {
+        if (!b.alive) continue;
+        ctx.fillStyle = ROW_COL[b.row];
+        ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, b.h, 3); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.2)"; ctx.fillRect(b.x+2, b.y+2, b.w-4, 3);
+      }
+
+      const grd = ctx.createLinearGradient(g.px, 0, g.px+PW, 0);
+      grd.addColorStop(0, "#4ae3e8"); grd.addColorStop(1, "#2196f3");
+      ctx.fillStyle = grd;
+      ctx.beginPath(); ctx.roundRect(g.px, GH-40, PW, PH, 4); ctx.fill();
+      ctx.shadowColor = "#4ae3e8"; ctx.shadowBlur = 12; ctx.fill(); ctx.shadowBlur = 0;
+
+      ctx.beginPath(); ctx.arc(g.bx, g.by, BR, 0, Math.PI*2);
+      ctx.fillStyle = "#fff"; ctx.shadowColor = "#fff"; ctx.shadowBlur = 10; ctx.fill(); ctx.shadowBlur = 0;
+
+      for (let i = 0; i < g.lives; i++) {
+        ctx.beginPath(); ctx.arc(20+i*20, GH-12, 5, 0, Math.PI*2);
+        ctx.fillStyle = "#4ae3e8"; ctx.fill();
+      }
+
+      const prof = PROFILES.find(p => p.id === profileRef.current);
+      ctx.fillStyle = (prof?.color || "#888") + "99";
+      ctx.font = "bold 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "right";
+      ctx.fillText((prof?.label || "").toUpperCase(), GW - 12, GH - 12);
+      ctx.textAlign = "left";
+    }
+
+    function loop() {
+      if (!pausedRef.current) {
+        const ticks = speedRef.current;
+        for (let i = 0; i < ticks; i++) {
+          const g = gameRef.current;
+          if (!g.alive) {
+            const st = statsRef.current;
+            st.episodes++;
+            st.totalScore += g.score;
+            st.bestScore = Math.max(st.bestScore, g.score);
+            gameRef.current = s3_freshGame();
+          }
+          step(gameRef.current);
+        }
+      }
+      const g = gameRef.current;
+      draw(g);
+      const st = statsRef.current;
+      const remaining = g.bricks.filter(b => b.alive).length;
+      setEp({
+        score: g.score, lives: g.lives, bricksLeft: remaining, frame: g.frame,
+        episodes: st.episodes,
+        avgScore: st.episodes ? Math.round(st.totalScore / st.episodes) : 0,
+        bestScore: st.bestScore,
+      });
+      animRef.current = requestAnimationFrame(loop);
+    }
+    animRef.current = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(animRef.current);
+  }, []);
+
+  const currentProf = PROFILES.find(p => p.id === profile);
+
+  return (
+    <div style={{
+      display: "flex", flexDirection: "column", alignItems: "center",
+      minHeight: "100vh", background: "#06060e",
+      fontFamily: "'JetBrains Mono', 'Fira Code', 'Courier New', monospace",
+      color: "#e0e0e0", padding: "12px",
+    }}>
+      <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet" />
+
+      <div style={{ textAlign: "center", marginBottom: 10 }}>
+        <div style={{ fontSize: 11, letterSpacing: 2, color: "#3bdd7e", marginBottom: 2 }}>Corndel AI6 (ML Engineer) — Module 9.3</div>
+        <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0, color: "#fff" }}>The Reward Signal</h1>
+        <p style={{ fontSize: 11, color: "#888", margin: "4px 0 0 0" }}>Same game. Same agent. Different definitions of success.</p>
+      </div>
+
+      <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap", justifyContent: "center" }}>
+        {/* Game + controls */}
+        <div>
+          <canvas ref={canvasRef} width={GW} height={GH} style={{
+            width: Math.min(GW, 360), height: Math.min(GH, 360*(GH/GW)),
+            borderRadius: 8, border: `1px solid ${currentProf.color}33`,
+          }} />
+          <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center", width: Math.min(GW, 360) }}>
+            <button onClick={() => { pausedRef.current = !pausedRef.current; setPaused(p=>!p); }} style={{
+              background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.15)",
+              borderRadius: 4, color: "#fff", padding: "5px 14px", cursor: "pointer",
+              fontFamily: "inherit", fontSize: 11, fontWeight: 500,
+            }}>{paused ? "▶ Play" : "❚❚ Pause"}</button>
+            <div style={{ display: "flex", gap: 4 }}>
+              {[1,3,10].map(s => (
+                <button key={s} onClick={() => { speedRef.current=s; setSpeed(s); }} style={{
+                  background: speed===s ? "rgba(59,221,126,0.25)" : "rgba(255,255,255,0.05)",
+                  border: `1px solid ${speed===s ? "rgba(59,221,126,0.5)" : "rgba(255,255,255,0.1)"}`,
+                  borderRadius: 4, color: speed===s ? "#3bdd7e" : "#888",
+                  padding: "5px 10px", cursor: "pointer", fontFamily: "inherit", fontSize: 11,
+                }}>{s}x</button>
+              ))}
+            </div>
+          </div>
+
+          {/* Observe text under game */}
+          <div style={{
+            marginTop: 10, width: Math.min(GW, 360),
+            fontSize: 11, lineHeight: 1.6, color: "#999",
+          }}>
+            Try each profile. The game is identical every time. The agent has the same three
+            actions. Only the definition
+            of <em style={{ color: "#ccc", fontStyle: "normal", fontWeight: 500 }}>reward</em> changes, and the behaviour follows.
+          </div>
+        </div>
+
+        {/* Right panel */}
+        <div style={{
+          width: 210, background: "rgba(255,255,255,0.03)",
+          border: "1px solid rgba(59,221,126,0.15)", borderRadius: 8,
+          padding: 12, fontSize: 12,
+        }}>
+          <div style={{ fontSize: 9, color: "#666", letterSpacing: 2, marginBottom: 8 }}>REWARD PROFILE</div>
+          {PROFILES.map(p => (
+            <div
+              key={p.id}
+              onClick={() => switchProfile(p.id)}
+              style={{
+                display: "flex", alignItems: "center", gap: 8,
+                padding: "7px 10px", marginBottom: 5, borderRadius: 5, cursor: "pointer",
+                background: profile === p.id ? `${p.color}11` : "transparent",
+                border: `1px solid ${profile === p.id ? p.color+"44" : "rgba(255,255,255,0.06)"}`,
+                transition: "all 0.15s",
+              }}
+            >
+              <div style={{
+                width: 14, height: 14, borderRadius: 7,
+                border: `2px solid ${profile === p.id ? p.color : "rgba(255,255,255,0.15)"}`,
+                display: "flex", alignItems: "center", justifyContent: "center",
+                flexShrink: 0,
+              }}>
+                {profile === p.id && (
+                  <div style={{ width: 6, height: 6, borderRadius: 3, background: p.color }} />
+                )}
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: profile === p.id ? "#ddd" : "#777", fontWeight: 500 }}>{p.label}</div>
+                <div style={{ fontSize: 9, color: profile === p.id ? "#999" : "#555" }}>{p.reward}</div>
+              </div>
+            </div>
+          ))}
+
+          <div style={{
+            marginTop: 8, padding: "8px 10px",
+            background: `${currentProf.color}11`,
+            borderLeft: `3px solid ${currentProf.color}`,
+            borderRadius: 5,
+          }}>
+            <div style={{ fontSize: 9, color: "#999", lineHeight: 1.5 }}>{currentProf.desc}</div>
+            <div style={{ fontSize: 10, color: currentProf.color, fontWeight: 600, marginTop: 4 }}>
+              {currentProf.watchFor}
+            </div>
+          </div>
+
+          <div style={{ height: 1, background: "rgba(255,255,255,0.06)", margin: "10px 0" }} />
+
+          <div style={{ fontSize: 9, color: "#666", letterSpacing: 2, marginBottom: 6 }}>THIS EPISODE</div>
+          {[
+            { l: "score", v: ep.score, highlight: profile !== "survivor" },
+            { l: "lives", v: ep.lives, highlight: profile !== "aggressive" },
+            { l: "bricks left", v: ep.bricksLeft },
+          ].map(r => (
+            <div key={r.l} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0" }}>
+              <span style={{ color: "#888", fontSize: 10 }}>{r.l}</span>
+              <span style={{
+                color: r.highlight ? currentProf.color : "#fff",
+                fontWeight: r.highlight ? 700 : 500,
+                fontSize: r.highlight ? 13 : 11,
+                fontVariantNumeric: "tabular-nums",
+                transition: "all 0.15s",
+              }}>{r.v}</span>
+            </div>
+          ))}
+
+          <div style={{ height: 1, background: "rgba(255,255,255,0.06)", margin: "10px 0" }} />
+
+          <div style={{ fontSize: 9, color: "#666", letterSpacing: 2, marginBottom: 6 }}>ACROSS EPISODES</div>
+          {[
+            { l: "episodes", v: ep.episodes },
+            { l: "avg score", v: ep.avgScore },
+            { l: "best score", v: ep.bestScore },
+          ].map(r => (
+            <div key={r.l} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0" }}>
+              <span style={{ color: "#888", fontSize: 10 }}>{r.l}</span>
+              <span style={{ color: "#fff", fontWeight: 600, fontSize: 11, fontVariantNumeric: "tabular-nums" }}>{r.v}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Reflect — full width */}
+      <div style={{
+        marginTop: 14, padding: "14px 18px",
+        background: "rgba(59,221,126,0.06)", border: "1px solid rgba(59,221,126,0.15)",
+        borderRadius: 6, fontSize: 12, lineHeight: 1.6, color: "#ccc",
+        width: "100%", maxWidth: 580,
+      }}>
+        <div style={{ fontSize: 10, color: "#3bdd7e", letterSpacing: 2, marginBottom: 4 }}>REFLECT</div>
+        The reward function is not a property of the environment. It is a design decision made by
+        the engineer. For a use case in your own work, what would you reward? What would you
+        penalise? What behaviours might emerge that you did not intend?
+        What does <em style={{ color: "#3bdd7e", fontStyle: "italic" }}>balanced</em> mean in your use case?
+      </div>
+    </div>
+  );
+}
+
+
+// ============================================================
+// SCREEN 4 — Learning Over Time
+// ============================================================
+
+function s4_makeBricks() {
+  const b = [];
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      b.push({ x: c*(BW+BPAD)+BPAD/2+2, y: BTOP+r*(BH+BPAD), w: BW, h: BH, alive: true, row: r, col: c, pts: (ROWS-r)*10 });
+  return b;
+}
+
+function s4_freshGame() {
+  return {
+    bx: GW/2, by: GH-60, vx: 3.5*(Math.random()>.5?1:-1), vy: -3.5,
+    px: GW/2-PW/2, score: 0, lives: 3, bricks: s4_makeBricks(),
+    alive: true, frame: 0,
+  };
+}
+
+const PHASES = [
+  {
+    id: 1, label: "Random", color: "#ff6b35", range: [1, 20],
+    narration: "The agent tries actions at random. Sound familiar? This is where every RL agent begins — identical to the random agent you saw earlier. Every action is equally likely. Nothing is learned between frames.",
+    watchFor: "The agent looks exactly like the random agent from Screen 2.",
+  },
+  {
+    id: 2, label: "Tracking", color: "#ffc233", range: [50, 150],
+    narration: "The agent has learned its first useful association: being near the ball is better than being far from it. It tracks the ball, but it doesn't know why bricks matter. Reward from survival is driving this behaviour.",
+    watchFor: "The paddle follows the ball, but the score barely moves.",
+  },
+  {
+    id: 3, label: "Plateau", color: "#3bb8dd", range: [200, 400],
+    narration: "Scores stop improving. The agent keeps the ball in play reliably, but brick hits are still accidental. It looks stuck. But something is happening: the agent is trying different return angles, and some occasionally connect. This is exploration — trying things that don't pay off yet.",
+    watchFor: "The score flatlines, but the paddle's position at contact varies.",
+  },
+  {
+    id: 4, label: "Breakthrough", color: "#a47bff", range: [500, 800],
+    narration: "The agent has connected return angles to brick contact. Scores start climbing. The exploration from the plateau is paying off: the agent now has a strategy, not just a reflex. This is the transition from reacting to planning.",
+    watchFor: "The paddle positions itself before the ball arrives.",
+  },
+  {
+    id: 5, label: "Competent", color: "#3bdd7e", range: [1000, 2000],
+    narration: "The agent plays reliably. It balances survival with scoring, loses fewer lives, and clears bricks efficiently. This is what a trained policy looks like. But notice: it still makes occasional mistakes. No policy is perfect.",
+    watchFor: "Consistent, purposeful play with rare errors.",
+  },
+];
+
+// Pre-generate learning curve data
+function generateCurve() {
+  const points = [];
+  const rng = (seed) => { let s = seed; return () => { s = (s * 16807 + 0) % 2147483647; return s / 2147483647; }; };
+  const r = rng(42);
+  for (let ep = 0; ep <= 2000; ep += 10) {
+    let base;
+    if (ep < 20) base = 5 + r() * 15;
+    else if (ep < 150) base = 15 + (ep - 20) * 0.2 + r() * 20;
+    else if (ep < 400) base = 40 + r() * 25; // plateau
+    else if (ep < 800) base = 40 + (ep - 400) * 0.25 + r() * 30;
+    else base = 140 + (ep - 800) * 0.08 + r() * 35;
+    points.push({ ep, score: Math.max(0, base) });
+  }
+  return points;
+}
+const CURVE_DATA = generateCurve();
+
+function s4_agentForPhase(g, phaseId) {
+  const padCenter = g.px + PW / 2;
+  const ballDiff = g.bx - padCenter;
+
+  if (phaseId === 1) {
+    const roll = Math.random();
+    return roll < 0.38 ? -5.5 : roll < 0.62 ? 0 : 5.5;
+  }
+  if (phaseId === 2) {
+    const noise = (Math.random() - 0.5) * 8;
+    return Math.max(-5.5, Math.min(5.5, ballDiff * 0.35 + noise));
+  }
+  if (phaseId === 3) {
+    const noise = (Math.random() - 0.5) * 3;
+    return Math.max(-5.5, Math.min(5.5, ballDiff * 0.7 + noise));
+  }
+  if (phaseId === 4) {
+    let brickBias = 0;
+    if (g.vy < 0) {
+      const colCounts = new Array(COLS).fill(0);
+      for (const b of g.bricks) if (b.alive) colCounts[b.col]++;
+      let bestCol = 0, bestCount = 0;
+      for (let c = 0; c < COLS; c++) { if (colCounts[c] > bestCount) { bestCount = colCounts[c]; bestCol = c; } }
+      const t = bestCol * (BW + BPAD) + BPAD / 2 + 2 + BW / 2;
+      brickBias = (t - padCenter) * 0.12;
+    }
+    const noise = (Math.random() - 0.5) * 2;
+    return Math.max(-5.5, Math.min(5.5, ballDiff * 0.65 + brickBias + noise));
+  }
+  // Phase 5
+  let brickBias = 0;
+  if (g.vy < 0) {
+    const colCounts = new Array(COLS).fill(0);
+    for (const b of g.bricks) if (b.alive) colCounts[b.col]++;
+    let bestCol = 0, bestCount = 0;
+    for (let c = 0; c < COLS; c++) { if (colCounts[c] > bestCount) { bestCount = colCounts[c]; bestCol = c; } }
+    const t = bestCol * (BW + BPAD) + BPAD / 2 + 2 + BW / 2;
+    brickBias = (t - padCenter) * 0.18;
+  }
+  const noise = (Math.random() - 0.5) * 1;
+  return Math.max(-5.5, Math.min(5.5, ballDiff * 0.8 + brickBias + noise));
+}
+
+function Screen4() {
+  const gameCanvasRef = useRef(null);
+  const chartCanvasRef = useRef(null);
+  const gameRef = useRef(s4_freshGame());
+  const animRef = useRef(null);
+  const phaseRef = useRef(1);
+  const speedRef = useRef(3);
+  const pausedRef = useRef(false);
+
+  const [phase, setPhase] = useState(1);
+  const [paused, setPaused] = useState(false);
+  const [speed, setSpeed] = useState(3);
+  const [ep, setEp] = useState({ score: 0, lives: 3 });
+  const [selected, setSelected] = useState(null);
+  const [checked, setChecked] = useState(false);
+
+  const switchPhase = useCallback((id) => {
+    phaseRef.current = id;
+    setPhase(id);
+    gameRef.current = s4_freshGame();
+  }, []);
+
+  // Draw chart
+  const drawChart = useCallback(() => {
+    const canvas = chartCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+    const padL = 36, padR = 12, padT = 8, padB = 22;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+
+    ctx.fillStyle = "#0a0a12";
+    ctx.fillRect(0, 0, W, H);
+
+    // Phase bands
+    const maxEp = 2000;
+    const maxScore = 220;
+    for (const p of PHASES) {
+      const x1 = padL + (p.range[0] / maxEp) * plotW;
+      const x2 = padL + (p.range[1] / maxEp) * plotW;
+      const isActive = p.id === phaseRef.current;
+      ctx.fillStyle = isActive ? p.color + "22" : p.color + "08";
+      ctx.fillRect(x1, padT, x2 - x1, plotH);
+      if (isActive) {
+        ctx.strokeStyle = p.color + "66";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x1, padT, x2 - x1, plotH);
+      }
+      // Phase label
+      ctx.fillStyle = isActive ? p.color : p.color + "55";
+      ctx.font = `${isActive ? "bold " : ""}9px 'JetBrains Mono', monospace`;
+      ctx.textAlign = "center";
+      ctx.fillText(p.label, (x1 + x2) / 2, padT + plotH + 14);
+    }
+
+    // Grid lines
+    ctx.strokeStyle = "rgba(255,255,255,0.06)";
+    ctx.lineWidth = 1;
+    for (let s = 0; s <= maxScore; s += 50) {
+      const y = padT + plotH - (s / maxScore) * plotH;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+      ctx.fillStyle = "#444";
+      ctx.font = "8px 'JetBrains Mono', monospace";
+      ctx.textAlign = "right";
+      ctx.fillText(s, padL - 4, y + 3);
+    }
+
+    // Curve
+    ctx.beginPath();
+    ctx.strokeStyle = "rgba(255,255,255,0.5)";
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < CURVE_DATA.length; i++) {
+      const d = CURVE_DATA[i];
+      const x = padL + (d.ep / maxEp) * plotW;
+      const y = padT + plotH - (Math.min(d.score, maxScore) / maxScore) * plotH;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Smoothed trend
+    ctx.beginPath();
+    ctx.strokeStyle = "#ffffff88";
+    ctx.lineWidth = 2;
+    let avg = CURVE_DATA[0].score;
+    for (let i = 0; i < CURVE_DATA.length; i++) {
+      avg = avg * 0.85 + CURVE_DATA[i].score * 0.15;
+      const x = padL + (CURVE_DATA[i].ep / maxEp) * plotW;
+      const y = padT + plotH - (Math.min(avg, maxScore) / maxScore) * plotH;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Active phase marker
+    const cp = PHASES.find(p => p.id === phaseRef.current);
+    const midEp = (cp.range[0] + cp.range[1]) / 2;
+    const mx = padL + (midEp / maxEp) * plotW;
+    ctx.strokeStyle = cp.color;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(mx, padT); ctx.lineTo(mx, padT + plotH); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Y axis label
+    ctx.save();
+    ctx.fillStyle = "#555";
+    ctx.font = "8px 'JetBrains Mono', monospace";
+    ctx.textAlign = "center";
+    ctx.translate(10, padT + plotH / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText("score", 0, 0);
+    ctx.restore();
+  }, []);
+
+  // Game loop
+  useEffect(() => {
+    const canvas = gameCanvasRef.current;
+    const ctx = canvas.getContext("2d");
+
+    function step(g) {
+      if (!g.alive) return;
+      g.frame++;
+      const move = s4_agentForPhase(g, phaseRef.current);
+      g.px = Math.max(0, Math.min(GW - PW, g.px + move));
+      g.bx += g.vx; g.by += g.vy;
+
+      if (g.bx - BR <= 0) { g.bx = BR; g.vx = Math.abs(g.vx); }
+      if (g.bx + BR >= GW) { g.bx = GW - BR; g.vx = -Math.abs(g.vx); }
+      if (g.by - BR <= 0) { g.by = BR; g.vy = Math.abs(g.vy); }
+
+      if (g.by + BR >= GH - 40 && g.by + BR <= GH - 28 && g.bx >= g.px && g.bx <= g.px + PW && g.vy > 0) {
+        g.vy = -Math.abs(g.vy);
+        const hit = (g.bx - g.px) / PW - 0.5;
+        g.vx = hit * 7;
+        const spd = Math.sqrt(g.vx**2 + g.vy**2);
+        const ts = Math.min(5.5, 3.5 + g.score * 0.003);
+        g.vx = (g.vx/spd)*ts; g.vy = (g.vy/spd)*ts;
+      }
+
+      if (g.by > GH + 10) {
+        g.lives--;
+        if (g.lives <= 0) { g.alive = false; return; }
+        g.bx = g.px + PW/2; g.by = GH - 60;
+        g.vx = 3.5*(Math.random()>.5?1:-1); g.vy = -3.5;
+      }
+
+      for (const b of g.bricks) {
+        if (!b.alive) continue;
+        if (g.bx+BR > b.x && g.bx-BR < b.x+b.w && g.by+BR > b.y && g.by-BR < b.y+b.h) {
+          b.alive = false; g.score += b.pts;
+          const ol=g.bx+BR-b.x, or2=b.x+b.w-(g.bx-BR), ot=g.by+BR-b.y, ob=b.y+b.h-(g.by-BR);
+          const m = Math.min(ol,or2,ot,ob);
+          if (m===ot||m===ob) g.vy=-g.vy; else g.vx=-g.vx;
+          break;
+        }
+      }
+      if (g.bricks.every(b => !b.alive)) g.alive = false;
+    }
+
+    function draw(g) {
+      ctx.fillStyle = "#0a0a12"; ctx.fillRect(0, 0, GW, GH);
+      ctx.strokeStyle = "rgba(255,255,255,0.03)"; ctx.lineWidth = 1;
+      for (let x = 0; x < GW; x += 30) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,GH); ctx.stroke(); }
+      for (let y = 0; y < GH; y += 30) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(GW,y); ctx.stroke(); }
+
+      for (const b of g.bricks) {
+        if (!b.alive) continue;
+        ctx.fillStyle = ROW_COL[b.row];
+        ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, b.h, 3); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.2)"; ctx.fillRect(b.x+2, b.y+2, b.w-4, 3);
+      }
+
+      const grd = ctx.createLinearGradient(g.px, 0, g.px+PW, 0);
+      grd.addColorStop(0, "#4ae3e8"); grd.addColorStop(1, "#2196f3");
+      ctx.fillStyle = grd;
+      ctx.beginPath(); ctx.roundRect(g.px, GH-40, PW, PH, 4); ctx.fill();
+      ctx.shadowColor = "#4ae3e8"; ctx.shadowBlur = 12; ctx.fill(); ctx.shadowBlur = 0;
+
+      ctx.beginPath(); ctx.arc(g.bx, g.by, BR, 0, Math.PI*2);
+      ctx.fillStyle = "#fff"; ctx.shadowColor = "#fff"; ctx.shadowBlur = 10; ctx.fill(); ctx.shadowBlur = 0;
+
+      for (let i = 0; i < g.lives; i++) {
+        ctx.beginPath(); ctx.arc(20+i*20, GH-12, 5, 0, Math.PI*2);
+        ctx.fillStyle = "#4ae3e8"; ctx.fill();
+      }
+
+      const cp = PHASES.find(p => p.id === phaseRef.current);
+      ctx.fillStyle = (cp?.color || "#888") + "99";
+      ctx.font = "bold 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "right";
+      ctx.fillText("EP " + cp.range[0] + "–" + cp.range[1], GW - 12, GH - 12);
+      ctx.textAlign = "left";
+    }
+
+    function loop() {
+      if (!pausedRef.current) {
+        const ticks = speedRef.current;
+        for (let i = 0; i < ticks; i++) {
+          const g = gameRef.current;
+          if (!g.alive) gameRef.current = s4_freshGame();
+          step(gameRef.current);
+        }
+      }
+      const g = gameRef.current;
+      draw(g);
+      drawChart();
+      setEp({ score: g.score, lives: g.lives });
+      animRef.current = requestAnimationFrame(loop);
+    }
+    animRef.current = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(animRef.current);
+  }, [drawChart]);
+
+  const currentPhase = PHASES.find(p => p.id === phase);
+
+  return (
+    <div style={{
+      display: "flex", flexDirection: "column", alignItems: "center",
+      minHeight: "100vh", background: "#06060e",
+      fontFamily: "'JetBrains Mono', 'Fira Code', 'Courier New', monospace",
+      color: "#e0e0e0", padding: "12px",
+    }}>
+      <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet" />
+
+      <div style={{ textAlign: "center", marginBottom: 10 }}>
+        <div style={{ fontSize: 11, letterSpacing: 2, color: "#a47bff", marginBottom: 2 }}>Corndel AI6 (ML Engineer) — Module 9.3</div>
+        <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0, color: "#fff" }}>Learning Over Time</h1>
+        <p style={{ fontSize: 11, color: "#888", margin: "4px 0 0 0" }}>Same agent. 2,000 episodes. Watch competence emerge.</p>
+      </div>
+
+      {/* Chart — full width */}
+      <canvas
+        ref={chartCanvasRef}
+        width={580}
+        height={120}
+        style={{
+          width: "100%", maxWidth: 580, height: 120,
+          borderRadius: 8, border: "1px solid rgba(164,123,255,0.15)",
+          marginBottom: 4,
+        }}
+      />
+
+      {/* Phase selector strip */}
+      <div style={{
+        display: "flex", gap: 4, marginBottom: 12, flexWrap: "wrap", justifyContent: "center",
+      }}>
+        {PHASES.map(p => (
+          <button key={p.id} onClick={() => switchPhase(p.id)} style={{
+            padding: "5px 12px", borderRadius: 4, cursor: "pointer",
+            fontFamily: "inherit", fontSize: 10, fontWeight: phase === p.id ? 700 : 400,
+            background: phase === p.id ? p.color + "22" : "rgba(255,255,255,0.03)",
+            border: `1px solid ${phase === p.id ? p.color + "66" : "rgba(255,255,255,0.08)"}`,
+            color: phase === p.id ? p.color : "#666",
+            transition: "all 0.15s",
+          }}>
+            {p.id}. {p.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Game + narration */}
+      <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap", justifyContent: "center" }}>
+
+        {/* Game */}
+        <div>
+          <canvas ref={gameCanvasRef} width={GW} height={GH} style={{
+            width: Math.min(GW, 340), height: Math.min(GH, 340*(GH/GW)),
+            borderRadius: 8, border: `1px solid ${currentPhase.color}33`,
+          }} />
+          <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center", width: Math.min(GW, 340) }}>
+            <button onClick={() => { pausedRef.current = !pausedRef.current; setPaused(p=>!p); }} style={{
+              background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.15)",
+              borderRadius: 4, color: "#fff", padding: "5px 14px", cursor: "pointer",
+              fontFamily: "inherit", fontSize: 11, fontWeight: 500,
+            }}>{paused ? "▶ Play" : "❚❚ Pause"}</button>
+            <div style={{ display: "flex", gap: 4 }}>
+              {[1,3,10].map(s => (
+                <button key={s} onClick={() => { speedRef.current=s; setSpeed(s); }} style={{
+                  background: speed===s ? "rgba(164,123,255,0.25)" : "rgba(255,255,255,0.05)",
+                  border: `1px solid ${speed===s ? "rgba(164,123,255,0.5)" : "rgba(255,255,255,0.1)"}`,
+                  borderRadius: 4, color: speed===s ? "#a47bff" : "#888",
+                  padding: "5px 10px", cursor: "pointer", fontFamily: "inherit", fontSize: 11,
+                }}>{s}x</button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Narration panel */}
+        <div style={{
+          width: 220, background: "rgba(255,255,255,0.03)",
+          border: `1px solid ${currentPhase.color}22`, borderRadius: 8,
+          padding: 14, fontSize: 12,
+        }}>
+          {/* Phase header */}
+          <div style={{
+            display: "flex", alignItems: "center", gap: 8, marginBottom: 10,
+            paddingBottom: 10, borderBottom: "1px solid rgba(255,255,255,0.08)",
+          }}>
+            <div style={{
+              width: 28, height: 28, borderRadius: 6,
+              background: currentPhase.color + "22",
+              border: `2px solid ${currentPhase.color}55`,
+              display: "flex", alignItems: "center", justifyContent: "center",
+              fontSize: 13, fontWeight: 700, color: currentPhase.color,
+              flexShrink: 0,
+            }}>
+              {currentPhase.id}
+            </div>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: "#fff" }}>{currentPhase.label}</div>
+              <div style={{ fontSize: 9, color: "#666" }}>Episodes {currentPhase.range[0]}–{currentPhase.range[1]}</div>
+            </div>
+          </div>
+
+          {/* Narration */}
+          <div style={{
+            fontSize: 11, lineHeight: 1.65, color: "#bbb", marginBottom: 12,
+          }}>
+            {currentPhase.narration}
+          </div>
+
+          {/* Watch for */}
+          <div style={{
+            padding: "8px 10px",
+            background: currentPhase.color + "11",
+            borderLeft: `3px solid ${currentPhase.color}`,
+            borderRadius: 5,
+          }}>
+            <div style={{ fontSize: 9, color: currentPhase.color, letterSpacing: 2, marginBottom: 2 }}>WATCH FOR</div>
+            <div style={{ fontSize: 10, color: "#999", lineHeight: 1.5 }}>{currentPhase.watchFor}</div>
+          </div>
+
+          {/* Live score */}
+          <div style={{ marginTop: 12, display: "flex", justifyContent: "space-between" }}>
+            <span style={{ color: "#666", fontSize: 10 }}>current score</span>
+            <span style={{ color: "#fff", fontWeight: 700, fontSize: 13, fontVariantNumeric: "tabular-nums" }}>{ep.score}</span>
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between" }}>
+            <span style={{ color: "#666", fontSize: 10 }}>lives</span>
+            <span style={{ color: "#fff", fontWeight: 700, fontSize: 13, fontVariantNumeric: "tabular-nums" }}>{ep.lives}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* MCQ — full width */}
+      <div style={{
+        marginTop: 14, padding: "14px 18px",
+        background: "rgba(164,123,255,0.06)", border: "1px solid rgba(164,123,255,0.15)",
+        borderRadius: 6, fontSize: 12, lineHeight: 1.6, color: "#ccc",
+        width: "100%", maxWidth: 580,
+      }}>
+        <div style={{ fontSize: 10, color: "#a47bff", letterSpacing: 2, marginBottom: 4 }}>EVALUATE</div>
+        <div style={{ marginBottom: 10 }}>
+          You've watched this agent at five stages of training. Your manager asks: is it ready to deploy?
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
+          {[
+            { id: "A", text: "Yes — Phase 5 shows consistent, competent play." },
+            { id: "B", text: "Not yet — it's still improving, so we should let it train longer." },
+            { id: "C", text: "I can't tell from this — I've only watched a few episodes at each stage." },
+          ].map(opt => {
+            const isSelected = selected === opt.id;
+            const isCorrect = opt.id === "C";
+            const showRight = checked && isCorrect;
+            const showWrong = checked && isSelected && !isCorrect;
+            return (
+              <div
+                key={opt.id}
+                onClick={() => { if (!checked) setSelected(opt.id); }}
+                style={{
+                  display: "flex", gap: 8, alignItems: "flex-start",
+                  padding: "8px 10px", borderRadius: 5, cursor: checked ? "default" : "pointer",
+                  background: showRight ? "rgba(59,221,126,0.1)" : showWrong ? "rgba(255,59,92,0.1)" : isSelected ? "rgba(255,255,255,0.06)" : "transparent",
+                  border: `1px solid ${showRight ? "rgba(59,221,126,0.4)" : showWrong ? "rgba(255,59,92,0.4)" : isSelected ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.06)"}`,
+                  transition: "all 0.15s",
+                }}
+              >
+                <span style={{
+                  flexShrink: 0, width: 20, height: 20, borderRadius: "50%",
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  fontSize: 10, fontWeight: 700,
+                  background: showRight ? "rgba(59,221,126,0.25)" : showWrong ? "rgba(255,59,92,0.25)" : isSelected ? "rgba(164,123,255,0.25)" : "rgba(255,255,255,0.06)",
+                  color: showRight ? "#3bdd7e" : showWrong ? "#ff3b5c" : isSelected ? "#a47bff" : "#666",
+                }}>
+                  {showRight ? "✓" : showWrong ? "✗" : opt.id}
+                </span>
+                <span style={{
+                  fontSize: 11, lineHeight: 1.5, paddingTop: 2,
+                  color: showRight ? "#3bdd7e" : showWrong ? "#ff3b5c" : isSelected ? "#ddd" : "#999",
+                }}>
+                  {opt.text}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {!checked && (
+          <button
+            onClick={() => { if (selected) setChecked(true); }}
+            disabled={!selected}
+            style={{
+              width: "100%", padding: "7px 0", borderRadius: 4,
+              background: selected ? "#a47bff" : "rgba(255,255,255,0.06)",
+              color: selected ? "#000" : "#555",
+              border: "none", cursor: selected ? "pointer" : "default",
+              fontFamily: "inherit", fontSize: 11, fontWeight: 600,
+              transition: "all 0.15s",
+            }}
+          >
+            Check my answer
+          </button>
+        )}
+
+        {checked && (
+          <div style={{
+            marginTop: 8, padding: "10px 12px",
+            background: selected === "C" ? "rgba(59,221,126,0.06)" : "rgba(255,59,92,0.06)",
+            border: `1px solid ${selected === "C" ? "rgba(59,221,126,0.2)" : "rgba(255,59,92,0.2)"}`,
+            borderRadius: 5, fontSize: 11, lineHeight: 1.65, color: "#ccc",
+          }}>
+            {selected === "C" ? (
+              <>
+                <div style={{ color: "#3bdd7e", fontWeight: 600, marginBottom: 4 }}>Correct.</div>
+                You've watched a handful of episodes at each stage. That's anecdotal evidence, not evaluation. The agent looked competent at Phase 5, but you don't know how consistent that performance is over hundreds of episodes, or how it handles situations you haven't seen yet. Before deploying, you would need to run the agent through a large set of <span style={{ color: "#fff" }}>held-out episodes</span> it was not trained on, measure performance statistically, and define in advance what "good enough" means for your specific use case. This process, testing a learned policy systematically before it goes live, is called <span style={{ color: "#fff" }}>offline evaluation</span>. It exists because watching an agent play a few games tells you far less than you think.
+              </>
+            ) : selected === "A" ? (
+              <>
+                <div style={{ color: "#ff3b5c", fontWeight: 600, marginBottom: 4 }}>Not quite.</div>
+                Phase 5 does look good, but you've only watched a few episodes. You don't know whether that performance holds over hundreds of episodes, or whether there are edge cases the agent fails on that you simply haven't encountered yet. Deploying based on a few observed games is like approving a model based on three test predictions. Before deploying, you would need to run a systematic <span style={{ color: "#fff" }}>offline evaluation</span>: testing the policy on a large set of held-out episodes and measuring performance statistically, not anecdotally.
+              </>
+            ) : (
+              <>
+                <div style={{ color: "#ff3b5c", fontWeight: 600, marginBottom: 4 }}>Not quite.</div>
+                If the agent is still improving, the policy is still changing, and a changing policy is by definition unstable. But the deeper issue is the same as option A: a few observed episodes are not a systematic evaluation. You would need a rigorous <span style={{ color: "#fff" }}>offline evaluation</span>, testing the policy on held-out episodes and measuring statistically, before making a deployment decision. "Let it train longer" is not a deployment strategy.
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+// ============================================================
+// ROUTER
+// ============================================================
+function App() {
+  const params = new URLSearchParams(window.location.search);
+  const screen = params.get("screen");
+
+  if (screen === "1") return <Screen1 />;
+  if (screen === "2") return <Screen2 />;
+  if (screen === "3") return <Screen3 />;
+  if (screen === "4") return <Screen4 />;
+
+  return (
+    <div style={{
+      display: "flex", flexDirection: "column", alignItems: "center",
+      justifyContent: "center", minHeight: "100vh", background: "#06060e",
+      fontFamily: "'JetBrains Mono', 'Fira Code', monospace", color: "#e0e0e0",
+      padding: 24,
+    }}>
+      <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet" />
+      <div style={{ fontSize: 11, letterSpacing: 2, color: "#888", marginBottom: 8 }}>Corndel AI6 (ML Engineer) — Module 9.3</div>
+      <h1 style={{ fontSize: 24, fontWeight: 700, color: "#fff", marginBottom: 24 }}>
+        Intro to Reinforcement Learning
+      </h1>
+      {[
+        { n: "1", title: "The Game as a State Machine", color: "#4ae3e8", sub: "Play the game. Watch the numbers." },
+        { n: "2", title: "The Random Agent", color: "#ff6b35", sub: "Same game. Same state. No strategy." },
+        { n: "3", title: "The Reward Signal", color: "#3bdd7e", sub: "Same game. Different definitions of success." },
+        { n: "4", title: "Learning Over Time", color: "#a47bff", sub: "Same agent. 2,000 episodes. Watch competence emerge." },
+      ].map(s => (
+        <a
+          key={s.n}
+          href={"?screen=" + s.n}
+          style={{
+            display: "block", width: "100%", maxWidth: 420,
+            padding: "16px 20px", marginBottom: 10, borderRadius: 8,
+            background: "rgba(255,255,255,0.03)",
+            border: "1px solid " + s.color + "33",
+            textDecoration: "none", color: "#e0e0e0",
+            transition: "all 0.15s",
+          }}
+          onMouseEnter={function(e) { e.currentTarget.style.borderColor = s.color + "88"; e.currentTarget.style.background = s.color + "0a"; }}
+          onMouseLeave={function(e) { e.currentTarget.style.borderColor = s.color + "33"; e.currentTarget.style.background = "rgba(255,255,255,0.03)"; }}
+        >
+          <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+            <span style={{ fontSize: 13, fontWeight: 700, color: s.color }}>{s.n}</span>
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>{s.title}</div>
+              <div style={{ fontSize: 11, color: "#888", marginTop: 2 }}>{s.sub}</div>
+            </div>
+          </div>
+        </a>
+      ))}
+      <div style={{ marginTop: 20, fontSize: 10, color: "#555" }}>
+        Append ?screen=1 through ?screen=4 to the URL for direct access.
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
